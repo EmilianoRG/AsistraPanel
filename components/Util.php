@@ -290,10 +290,10 @@ class Util {
         ]), static function ($parte) { return $parte !== ''; }));
         $personal[$id] = [
           'personalId' => $id,
-          'nombreCompleto' => $nombre,
+          'nombre' => $nombre,
           'numeroEmpleado' => (string)$fila['numero_empleado'],
           'departamento' => $fila['departamento'],
-          'telefonoCelular' => trim((string)$fila['telefono']) ?: null,
+          'telefono' => trim((string)$fila['telefono']) ?: null,
           'correo' => trim((string)$fila['correo_institucional']) ?: null,
           'incidencias' => $conteosVacios,
         ];
