@@ -274,7 +274,11 @@ class Util {
       )";
     }
 
-    // Las faltas se incluyen con el mismo criterio del dashboard, aun si el proceso está pendiente.
+    $filtroIncidencias = 'a.status_proceso = 2 AND a.incidencia IN (1, 2, 10) AND a.tipo_retardo IN (2, 3)';
+    if (!$incluirNotasMalas) {
+      // El endpoint diario también incluye faltas, aun si el proceso está pendiente.
+      $filtroIncidencias = "a.incidencia = 3 OR ({$filtroIncidencias})";
+    }
     $filas = $db->createCommand("
       SELECT p.id AS personal_id, p.nombre, p.apellido_paterno, p.apellido_materno,
         p.numero_empleado, d.nombre AS departamento, p.telefono, p.correo_institucional,
@@ -283,18 +287,18 @@ class Util {
       INNER JOIN {$schema}.personal AS p ON p.id = a.personal_id
       LEFT JOIN {$schema}.departamentos AS d ON d.id = p.departamento_id
       WHERE a.fecha BETWEEN :fechaInicio AND :fechaFin AND a.status = 1 AND a.fecha_eliminacion IS NULL
-        AND (a.incidencia = 3 OR (
-          a.status_proceso = 2 AND a.incidencia IN (1, 2, 10) AND a.tipo_retardo IN (2, 3)
-        ))
+        AND ({$filtroIncidencias})
         {$filtroJustificacion}
       ORDER BY p.nombre, p.apellido_paterno, p.apellido_materno, p.id
     ", $params)->queryAll();
 
     $conteosVacios = [
-      'retardosMenores' => 0, 'retardosMayores' => 0, 'faltas' => 0,
+      'retardosMenores' => 0, 'retardosMayores' => 0,
     ];
     if ($incluirNotasMalas) {
       $conteosVacios['notasMalas'] = 0;
+    } else {
+      $conteosVacios['faltas'] = 0;
     }
     $resumen = array_merge($conteosVacios, ['totalPersonal' => 0]);
     $personal = [];
@@ -318,18 +322,24 @@ class Util {
       $esMenor = (int)$fila['tipo_retardo'] === 2;
       $contador = $esFalta ? 'faltas' : ($esMenor ? 'retardosMenores' : 'retardosMayores');
       $personal[$id]['incidencias'][$contador]++;
-      $resumen[$contador]++;
     }
-    $resumen['totalPersonal'] = count($personal);
     if ($incluirNotasMalas) {
-      foreach ($personal as &$persona) {
+      foreach ($personal as $id => &$persona) {
         // La conversión se realiza por persona sobre todo el rango, nunca sobre el total global.
         $persona['incidencias']['notasMalas'] = intdiv($persona['incidencias']['retardosMenores'], 2)
           + $persona['incidencias']['retardosMayores'];
-        $resumen['notasMalas'] += $persona['incidencias']['notasMalas'];
+        if ($persona['incidencias']['notasMalas'] === 0) {
+          unset($personal[$id]);
+        }
       }
       unset($persona);
     }
+    foreach ($personal as $persona) {
+      foreach ($persona['incidencias'] as $tipo => $cantidad) {
+        $resumen[$tipo] += $cantidad;
+      }
+    }
+    $resumen['totalPersonal'] = count($personal);
 
     $resultado = [
       'tecnologicoId' => $tecnologicoId,
