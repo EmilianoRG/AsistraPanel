@@ -234,6 +234,125 @@ class Util {
     return 'Dispositivo sin nombre';
   }
 
+  /** Incidencias sin justificar, agrupadas por persona; consultas directas al schema del proyecto. */
+  public static function getIncidenciasTecnologico(string $tecnologicoId, string $fecha): array {
+    $proyecto = self::getProyectoById($tecnologicoId);
+    if (!$proyecto) {
+      return ['errorMessage' => 'No existe un tecnológico con el id proporcionado.', 'httpCode' => 404];
+    }
+    $dia = \DateTimeImmutable::createFromFormat('!Y-m-d', $fecha);
+    if (!$dia || $dia->format('Y-m-d') !== $fecha) {
+      return ['errorMessage' => 'Fecha no válida. El formato debe ser YYYY-MM-DD.', 'httpCode' => 400];
+    }
+
+    $db = Yii::$app->db;
+    $schema = $db->quoteTableName($proyecto['schema']);
+    $params = [':fecha' => $fecha];
+    $tablaJustificacion = self::getTablaAsistenciaJustificacion($db, $proyecto['schema']);
+    $filtroJustificacion = '';
+    if ($tablaJustificacion) {
+      $tablaJustificacion = $db->quoteTableName($tablaJustificacion);
+      // Mismo criterio del dashboard: justifica=4 para falta y justifica=1 para retardo.
+      $filtroJustificacion = "AND NOT EXISTS (
+        SELECT 1 FROM {$schema}.{$tablaJustificacion} AS aj
+        INNER JOIN {$schema}.justificaciones AS j ON j.id = aj.justificacion_id
+        WHERE aj.asistencia_id = a.id AND j.status = 1
+          AND j.justifica = CASE WHEN a.incidencia = 3 THEN 4 ELSE 1 END
+      )";
+    }
+
+    // Las faltas se incluyen con el mismo criterio del dashboard, aun si el proceso está pendiente.
+    $filas = $db->createCommand("
+      SELECT p.id AS personal_id, p.nombre, p.apellido_paterno, p.apellido_materno,
+        p.numero_empleado, d.nombre AS departamento, p.telefono, p.correo_institucional,
+        a.id AS asistencia_id, a.incidencia, a.tipo_retardo,
+        a.hora_inicio, a.hora_fin, a.hora_inicio_registrada, a.hora_fin_registrada
+      FROM {$schema}.asistencias AS a
+      INNER JOIN {$schema}.personal AS p ON p.id = a.personal_id
+      LEFT JOIN {$schema}.departamentos AS d ON d.id = p.departamento_id
+      WHERE a.fecha = :fecha AND a.status = 1 AND a.fecha_eliminacion IS NULL
+        AND (a.incidencia = 3 OR (
+          a.status_proceso = 2 AND a.incidencia IN (1, 2, 10) AND a.tipo_retardo IN (2, 3)
+        ))
+        {$filtroJustificacion}
+      ORDER BY p.nombre, p.apellido_paterno, p.apellido_materno, p.id, a.hora_inicio, a.id
+    ", $params)->queryAll();
+
+    $conteosVacios = [
+      'totalIncidencias' => 0, 'totalRetardos' => 0,
+      'retardosMenores' => 0, 'retardosMayores' => 0, 'faltas' => 0,
+    ];
+    $resumen = array_merge($conteosVacios, [
+      'totalPersonalDia' => (int)$db->createCommand("
+        SELECT COUNT(DISTINCT personal_id) FROM {$schema}.asistencias
+        WHERE fecha = :fecha AND status = 1 AND fecha_eliminacion IS NULL
+      ", $params)->queryScalar(),
+      'totalPersonalConIncidencias' => 0, 'personalConRetardos' => 0,
+      'personalConRetardosMenores' => 0, 'personalConRetardosMayores' => 0, 'personalConFaltas' => 0,
+    ]);
+    $personal = [];
+    foreach ($filas as $fila) {
+      $id = (int)$fila['personal_id'];
+      if (!isset($personal[$id])) {
+        $nombre = implode(' ', array_filter(array_map('trim', [
+          (string)$fila['nombre'], (string)$fila['apellido_paterno'], (string)$fila['apellido_materno'],
+        ]), static function ($parte) { return $parte !== ''; }));
+        $personal[$id] = [
+          'personalId' => $id,
+          'nombreCompleto' => $nombre,
+          'numeroEmpleado' => (string)$fila['numero_empleado'],
+          'departamento' => $fila['departamento'],
+          'telefonoCelular' => trim((string)$fila['telefono']) ?: null,
+          'correo' => trim((string)$fila['correo_institucional']) ?: null,
+          'incidencias' => [],
+          'totales' => $conteosVacios,
+        ];
+      }
+      $esFalta = (int)$fila['incidencia'] === 3;
+      $esMenor = (int)$fila['tipo_retardo'] === 2;
+      $tipo = $esFalta ? 'falta' : ($esMenor ? 'retardo_menor' : 'retardo_mayor');
+      $contador = $esFalta ? 'faltas' : ($esMenor ? 'retardosMenores' : 'retardosMayores');
+      $personal[$id]['incidencias'][] = [
+        'asistenciaId' => (int)$fila['asistencia_id'],
+        'tipo' => $tipo,
+        'incidencia' => (int)$fila['incidencia'],
+        'horaInicio' => $fila['hora_inicio'],
+        'horaFin' => $fila['hora_fin'],
+        'horaEntradaRegistrada' => $fila['hora_inicio_registrada'],
+        'horaSalidaRegistrada' => $fila['hora_fin_registrada'],
+      ];
+      $personal[$id]['totales'][$contador]++;
+      $personal[$id]['totales']['totalIncidencias']++;
+      $resumen[$contador]++;
+      $resumen['totalIncidencias']++;
+      if (!$esFalta) {
+        $personal[$id]['totales']['totalRetardos']++;
+        $resumen['totalRetardos']++;
+      }
+    }
+    $resumen['totalPersonalConIncidencias'] = count($personal);
+    foreach ($personal as $persona) {
+      foreach ([
+        'totalRetardos' => 'personalConRetardos',
+        'retardosMenores' => 'personalConRetardosMenores',
+        'retardosMayores' => 'personalConRetardosMayores',
+        'faltas' => 'personalConFaltas',
+      ] as $total => $contador) {
+        if ($persona['totales'][$total] > 0) {
+          $resumen[$contador]++;
+        }
+      }
+    }
+
+    return [
+      'tecnologicoId' => $tecnologicoId,
+      'institucionNombre' => $proyecto['nombre'],
+      'fecha' => $fecha,
+      'personal' => array_values($personal),
+      'resumen' => $resumen,
+    ];
+  }
+
   public static function getResumenTecnologico(string $tecnologicoId, $fechaInicio = null, $fechaFin = null): array {
     $proyecto = self::getProyectoById($tecnologicoId);
     if (!$proyecto) {

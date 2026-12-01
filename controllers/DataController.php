@@ -22,6 +22,7 @@ class DataController extends ActiveController {
         'actions' => [
           'generar-token' => ['post'],
           'get-info' => ['get'],
+          'get-incidencias' => ['get'],
           'get-dispositivos-status' => ['get'],
         ]
       ],
@@ -29,6 +30,7 @@ class DataController extends ActiveController {
         'class' => AuthFilter::class,
         'only' => [
           'get-info',
+          'get-incidencias',
           'get-dispositivos-status',
         ]
       ]
@@ -62,6 +64,41 @@ class DataController extends ActiveController {
         return $response['json'];
       }
       return ['raw' => (string)$response['body']];
+    } catch (AppException $ex) {
+      Yii::$app->response->statusCode = $ex->httpCode;
+      return $ex->toArray();
+    } catch (\Exception $ex) {
+      Yii::$app->response->statusCode = 500;
+      return ['errorMessage' => $ex->getMessage()];
+    }
+  }
+
+  public function actionGetIncidencias() {
+    Yii::$app->response->format = Response::FORMAT_JSON;
+    try {
+      $model = new DynamicModel(['tecnologicoId', 'fecha']);
+      $model->addRule(['tecnologicoId', 'fecha'], 'required');
+      $model->addRule(['tecnologicoId', 'fecha'], 'string');
+      $model->addRule(['fecha'], 'date', [
+        'format' => 'php:Y-m-d',
+        'strictDateFormat' => true,
+        'message' => 'Fecha no válida. Debe ser una fecha existente con formato YYYY-MM-DD.',
+      ]);
+      if (!($model->load(Yii::$app->request->get(), '') && $model->validate())) {
+        $appException = new AppException('Parámetros inválidos', 400);
+        foreach ($model->getErrors() as $attribute => $errors) {
+          foreach ($errors as $error) {
+            $appException->errorMessages[] = "{$attribute}: {$error}";
+          }
+        }
+        throw $appException;
+      }
+
+      $resultado = Util::getIncidenciasTecnologico($model->tecnologicoId, $model->fecha);
+      if (isset($resultado['errorMessage'])) {
+        throw new AppException($resultado['errorMessage'], (int)($resultado['httpCode'] ?? 500));
+      }
+      return $resultado;
     } catch (AppException $ex) {
       Yii::$app->response->statusCode = $ex->httpCode;
       return $ex->toArray();
