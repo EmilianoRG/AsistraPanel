@@ -265,8 +265,7 @@ class Util {
     $filas = $db->createCommand("
       SELECT p.id AS personal_id, p.nombre, p.apellido_paterno, p.apellido_materno,
         p.numero_empleado, d.nombre AS departamento, p.telefono, p.correo_institucional,
-        a.id AS asistencia_id, a.incidencia, a.tipo_retardo,
-        a.hora_inicio, a.hora_fin, a.hora_inicio_registrada, a.hora_fin_registrada
+        a.incidencia, a.tipo_retardo
       FROM {$schema}.asistencias AS a
       INNER JOIN {$schema}.personal AS p ON p.id = a.personal_id
       LEFT JOIN {$schema}.departamentos AS d ON d.id = p.departamento_id
@@ -275,21 +274,13 @@ class Util {
           a.status_proceso = 2 AND a.incidencia IN (1, 2, 10) AND a.tipo_retardo IN (2, 3)
         ))
         {$filtroJustificacion}
-      ORDER BY p.nombre, p.apellido_paterno, p.apellido_materno, p.id, a.hora_inicio, a.id
+      ORDER BY p.nombre, p.apellido_paterno, p.apellido_materno, p.id
     ", $params)->queryAll();
 
     $conteosVacios = [
-      'totalIncidencias' => 0, 'totalRetardos' => 0,
       'retardosMenores' => 0, 'retardosMayores' => 0, 'faltas' => 0,
     ];
-    $resumen = array_merge($conteosVacios, [
-      'totalPersonalDia' => (int)$db->createCommand("
-        SELECT COUNT(DISTINCT personal_id) FROM {$schema}.asistencias
-        WHERE fecha = :fecha AND status = 1 AND fecha_eliminacion IS NULL
-      ", $params)->queryScalar(),
-      'totalPersonalConIncidencias' => 0, 'personalConRetardos' => 0,
-      'personalConRetardosMenores' => 0, 'personalConRetardosMayores' => 0, 'personalConFaltas' => 0,
-    ]);
+    $resumen = array_merge($conteosVacios, ['totalPersonal' => 0]);
     $personal = [];
     foreach ($filas as $fila) {
       $id = (int)$fila['personal_id'];
@@ -304,45 +295,16 @@ class Util {
           'departamento' => $fila['departamento'],
           'telefonoCelular' => trim((string)$fila['telefono']) ?: null,
           'correo' => trim((string)$fila['correo_institucional']) ?: null,
-          'incidencias' => [],
-          'totales' => $conteosVacios,
+          'incidencias' => $conteosVacios,
         ];
       }
       $esFalta = (int)$fila['incidencia'] === 3;
       $esMenor = (int)$fila['tipo_retardo'] === 2;
-      $tipo = $esFalta ? 'falta' : ($esMenor ? 'retardo_menor' : 'retardo_mayor');
       $contador = $esFalta ? 'faltas' : ($esMenor ? 'retardosMenores' : 'retardosMayores');
-      $personal[$id]['incidencias'][] = [
-        'asistenciaId' => (int)$fila['asistencia_id'],
-        'tipo' => $tipo,
-        'incidencia' => (int)$fila['incidencia'],
-        'horaInicio' => $fila['hora_inicio'],
-        'horaFin' => $fila['hora_fin'],
-        'horaEntradaRegistrada' => $fila['hora_inicio_registrada'],
-        'horaSalidaRegistrada' => $fila['hora_fin_registrada'],
-      ];
-      $personal[$id]['totales'][$contador]++;
-      $personal[$id]['totales']['totalIncidencias']++;
+      $personal[$id]['incidencias'][$contador]++;
       $resumen[$contador]++;
-      $resumen['totalIncidencias']++;
-      if (!$esFalta) {
-        $personal[$id]['totales']['totalRetardos']++;
-        $resumen['totalRetardos']++;
-      }
     }
-    $resumen['totalPersonalConIncidencias'] = count($personal);
-    foreach ($personal as $persona) {
-      foreach ([
-        'totalRetardos' => 'personalConRetardos',
-        'retardosMenores' => 'personalConRetardosMenores',
-        'retardosMayores' => 'personalConRetardosMayores',
-        'faltas' => 'personalConFaltas',
-      ] as $total => $contador) {
-        if ($persona['totales'][$total] > 0) {
-          $resumen[$contador]++;
-        }
-      }
-    }
+    $resumen['totalPersonal'] = count($personal);
 
     return [
       'tecnologicoId' => $tecnologicoId,
