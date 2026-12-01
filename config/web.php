@@ -74,6 +74,7 @@ $config = [
         'POST api/generate-token' => 'data/generar-token',
         'api/get-info' => 'data/get-info',
         'api/get-incidencias' => 'data/get-incidencias',
+        'api/get-resumen-incidencias' => 'data/get-resumen-incidencias',
         'api/get-dispositivos-status' => 'data/get-dispositivos-status',
         'api/error' => 'data/error',
       ],

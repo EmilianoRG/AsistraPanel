@@ -23,6 +23,7 @@ class DataController extends ActiveController {
           'generar-token' => ['post'],
           'get-info' => ['get'],
           'get-incidencias' => ['get'],
+          'get-resumen-incidencias' => ['get'],
           'get-dispositivos-status' => ['get'],
         ]
       ],
@@ -31,6 +32,7 @@ class DataController extends ActiveController {
         'only' => [
           'get-info',
           'get-incidencias',
+          'get-resumen-incidencias',
           'get-dispositivos-status',
         ]
       ]
@@ -95,6 +97,40 @@ class DataController extends ActiveController {
       }
 
       $resultado = Util::getIncidenciasTecnologico($model->tecnologicoId, $model->fecha);
+      if (isset($resultado['errorMessage'])) {
+        throw new AppException($resultado['errorMessage'], (int)($resultado['httpCode'] ?? 500));
+      }
+      return $resultado;
+    } catch (AppException $ex) {
+      Yii::$app->response->statusCode = $ex->httpCode;
+      return $ex->toArray();
+    } catch (\Exception $ex) {
+      Yii::$app->response->statusCode = 500;
+      return ['errorMessage' => $ex->getMessage()];
+    }
+  }
+
+  public function actionGetResumenIncidencias() {
+    Yii::$app->response->format = Response::FORMAT_JSON;
+    try {
+      $model = new DynamicModel(['tecnologicoId', 'fecha_inicio', 'fecha_fin']);
+      $model->addRule(['tecnologicoId', 'fecha_inicio'], 'required');
+      $model->addRule(['tecnologicoId', 'fecha_inicio', 'fecha_fin'], 'string');
+      $model->addRule(['fecha_inicio', 'fecha_fin'], 'date', [
+        'format' => 'php:Y-m-d',
+        'strictDateFormat' => true,
+        'message' => 'Fecha no válida. Debe ser una fecha existente con formato YYYY-MM-DD.',
+      ]);
+      if (!($model->load(Yii::$app->request->get(), '') && $model->validate())) {
+        $appException = new AppException('Parámetros inválidos', 400);
+        foreach ($model->getErrors() as $attribute => $errors) {
+          foreach ($errors as $error) {
+            $appException->errorMessages[] = "{$attribute}: {$error}";
+          }
+        }
+        throw $appException;
+      }
+      $resultado = Util::getResumenIncidenciasTecnologico($model->tecnologicoId, $model->fecha_inicio, $model->fecha_fin);
       if (isset($resultado['errorMessage'])) {
         throw new AppException($resultado['errorMessage'], (int)($resultado['httpCode'] ?? 500));
       }

@@ -236,18 +236,31 @@ class Util {
 
   /** Incidencias sin justificar, agrupadas por persona; consultas directas al schema del proyecto. */
   public static function getIncidenciasTecnologico(string $tecnologicoId, string $fecha): array {
+    return self::getIncidenciasPeriodo($tecnologicoId, $fecha, $fecha, false);
+  }
+
+  public static function getResumenIncidenciasTecnologico(string $tecnologicoId, string $fechaInicio, ?string $fechaFin = null): array {
+    return self::getIncidenciasPeriodo($tecnologicoId, $fechaInicio, $fechaFin ?: $fechaInicio, true);
+  }
+
+  private static function getIncidenciasPeriodo(string $tecnologicoId, string $fechaInicio, string $fechaFin, bool $incluirNotasMalas): array {
     $proyecto = self::getProyectoById($tecnologicoId);
     if (!$proyecto) {
       return ['errorMessage' => 'No existe un tecnológico con el id proporcionado.', 'httpCode' => 404];
     }
-    $dia = \DateTimeImmutable::createFromFormat('!Y-m-d', $fecha);
-    if (!$dia || $dia->format('Y-m-d') !== $fecha) {
-      return ['errorMessage' => 'Fecha no válida. El formato debe ser YYYY-MM-DD.', 'httpCode' => 400];
+    foreach ([$fechaInicio, $fechaFin] as $fecha) {
+      $dia = \DateTimeImmutable::createFromFormat('!Y-m-d', $fecha);
+      if (!$dia || $dia->format('Y-m-d') !== $fecha) {
+        return ['errorMessage' => 'Fecha no válida. El formato debe ser YYYY-MM-DD.', 'httpCode' => 400];
+      }
+    }
+    if ($fechaInicio > $fechaFin) {
+      return ['errorMessage' => 'fecha_inicio no puede ser mayor que fecha_fin.', 'httpCode' => 400];
     }
 
     $db = Yii::$app->db;
     $schema = $db->quoteTableName($proyecto['schema']);
-    $params = [':fecha' => $fecha];
+    $params = [':fechaInicio' => $fechaInicio, ':fechaFin' => $fechaFin];
     $tablaJustificacion = self::getTablaAsistenciaJustificacion($db, $proyecto['schema']);
     $filtroJustificacion = '';
     if ($tablaJustificacion) {
@@ -269,7 +282,7 @@ class Util {
       FROM {$schema}.asistencias AS a
       INNER JOIN {$schema}.personal AS p ON p.id = a.personal_id
       LEFT JOIN {$schema}.departamentos AS d ON d.id = p.departamento_id
-      WHERE a.fecha = :fecha AND a.status = 1 AND a.fecha_eliminacion IS NULL
+      WHERE a.fecha BETWEEN :fechaInicio AND :fechaFin AND a.status = 1 AND a.fecha_eliminacion IS NULL
         AND (a.incidencia = 3 OR (
           a.status_proceso = 2 AND a.incidencia IN (1, 2, 10) AND a.tipo_retardo IN (2, 3)
         ))
@@ -280,6 +293,9 @@ class Util {
     $conteosVacios = [
       'retardosMenores' => 0, 'retardosMayores' => 0, 'faltas' => 0,
     ];
+    if ($incluirNotasMalas) {
+      $conteosVacios['notasMalas'] = 0;
+    }
     $resumen = array_merge($conteosVacios, ['totalPersonal' => 0]);
     $personal = [];
     foreach ($filas as $fila) {
@@ -305,14 +321,30 @@ class Util {
       $resumen[$contador]++;
     }
     $resumen['totalPersonal'] = count($personal);
+    if ($incluirNotasMalas) {
+      foreach ($personal as &$persona) {
+        // La conversión se realiza por persona sobre todo el rango, nunca sobre el total global.
+        $persona['incidencias']['notasMalas'] = intdiv($persona['incidencias']['retardosMenores'], 2)
+          + $persona['incidencias']['retardosMayores'];
+        $resumen['notasMalas'] += $persona['incidencias']['notasMalas'];
+      }
+      unset($persona);
+    }
 
-    return [
+    $resultado = [
       'tecnologicoId' => $tecnologicoId,
       'institucionNombre' => $proyecto['nombre'],
-      'fecha' => $fecha,
+    ];
+    if ($incluirNotasMalas) {
+      $resultado['fecha_inicio'] = $fechaInicio;
+      $resultado['fecha_fin'] = $fechaFin;
+    } else {
+      $resultado['fecha'] = $fechaInicio;
+    }
+    return array_merge($resultado, [
       'personal' => array_values($personal),
       'resumen' => $resumen,
-    ];
+    ]);
   }
 
   public static function getResumenTecnologico(string $tecnologicoId, $fechaInicio = null, $fechaFin = null): array {
