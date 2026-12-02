@@ -282,14 +282,14 @@ class Util {
     $filas = $db->createCommand("
       SELECT p.id AS personal_id, p.nombre, p.apellido_paterno, p.apellido_materno,
         p.numero_empleado, d.nombre AS departamento, p.telefono, p.correo_institucional,
-        a.incidencia, a.tipo_retardo
+        a.fecha, a.incidencia, a.tipo_retardo
       FROM {$schema}.asistencias AS a
       INNER JOIN {$schema}.personal AS p ON p.id = a.personal_id
       LEFT JOIN {$schema}.departamentos AS d ON d.id = p.departamento_id
       WHERE a.fecha BETWEEN :fechaInicio AND :fechaFin AND a.status = 1 AND a.fecha_eliminacion IS NULL
         AND ({$filtroIncidencias})
         {$filtroJustificacion}
-      ORDER BY p.nombre, p.apellido_paterno, p.apellido_materno, p.id
+      ORDER BY p.nombre, p.apellido_paterno, p.apellido_materno, p.id, a.fecha
     ", $params)->queryAll();
 
     $conteosVacios = [
@@ -317,11 +317,21 @@ class Util {
           'correo' => trim((string)$fila['correo_institucional']) ?: null,
           'incidencias' => $conteosVacios,
         ];
+        if ($incluirNotasMalas) {
+          $personal[$id]['dias'] = [];
+        }
       }
       $esFalta = (int)$fila['incidencia'] === 3;
       $esMenor = (int)$fila['tipo_retardo'] === 2;
       $contador = $esFalta ? 'faltas' : ($esMenor ? 'retardosMenores' : 'retardosMayores');
       $personal[$id]['incidencias'][$contador]++;
+      if ($incluirNotasMalas) {
+        $fechaDia = (string)$fila['fecha'];
+        if (!isset($personal[$id]['dias'][$fechaDia])) {
+          $personal[$id]['dias'][$fechaDia] = ['fecha' => $fechaDia, 'resumen' => $conteosVacios];
+        }
+        $personal[$id]['dias'][$fechaDia]['resumen'][$contador]++;
+      }
     }
     if ($incluirNotasMalas) {
       foreach ($personal as $id => &$persona) {
@@ -330,7 +340,14 @@ class Util {
           + $persona['incidencias']['retardosMayores'];
         if ($persona['incidencias']['notasMalas'] === 0) {
           unset($personal[$id]);
+          continue;
         }
+        foreach ($persona['dias'] as &$dia) {
+          $dia['resumen']['notasMalas'] = intdiv($dia['resumen']['retardosMenores'], 2)
+            + $dia['resumen']['retardosMayores'];
+        }
+        unset($dia);
+        $persona['dias'] = array_values($persona['dias']);
       }
       unset($persona);
     }
