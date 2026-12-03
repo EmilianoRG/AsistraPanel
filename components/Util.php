@@ -1,6 +1,7 @@
 <?php
 namespace app\components;
 
+use app\models\Proyecto;
 use app\widgets\JustificacionCard;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
@@ -8,16 +9,14 @@ use Yii;
 
 class Util {
   public static function getProyectos(): array {
-    return Yii::$app->params['proyectos'] ?? [];
+    return array_map(static function (Proyecto $proyecto): array {
+      return $proyecto->datosParaReportes();
+    }, Proyecto::activos()->orderBy(['id' => SORT_ASC])->all());
   }
 
   public static function getProyectoById(string $tecnologicoId): ?array {
-    foreach (self::getProyectos() as $proyecto) {
-      if (($proyecto['id'] ?? null) === $tecnologicoId) {
-        return $proyecto;
-      }
-    }
-    return null;
+    $proyecto = Proyecto::buscarActivo($tecnologicoId);
+    return $proyecto ? $proyecto->datosParaReportes() : null;
   }
 
   public static function getDispositivosStatusTecnologico(string $tecnologicoId, $onlyDisconnected = null): array {
@@ -25,6 +24,10 @@ class Util {
     if (!$proyecto) {
       return ['errorMessage' => 'No existe un tecnológico con el id proporcionado.', 'httpCode' => 404];
     }
+    return self::consultarDispositivos($proyecto, $onlyDisconnected);
+  }
+
+  private static function consultarDispositivos(array $proyecto, $onlyDisconnected): array {
     if (empty($proyecto['url'])) {
       return ['errorMessage' => 'El tecnológico no tiene configurada la URL del endpoint.', 'httpCode' => 500];
     }
@@ -34,7 +37,7 @@ class Util {
       $query['onlyDisconnected'] = $onlyDisconnected;
     }
 
-    $url = 'https://controldeasistenciastec.com/' . $proyecto['url'] . '/web/api/dispositivos/status';
+    $url = rtrim($proyecto['url'], '/') . '/web/api/dispositivos/status';
     $client = new Client([
       'timeout' => 20,
       'connect_timeout' => 10,
@@ -62,17 +65,8 @@ class Util {
     $errores = [];
 
     foreach (self::getProyectos() as $proyecto) {
-      $tecnologicoId = (string)($proyecto['id'] ?? '');
-      if ($tecnologicoId === '') {
-        $errores[] = [
-          'institucionNombre' => $proyecto['nombre'] ?? 'N/D',
-          'tecnologicoId' => null,
-          'errorMessage' => 'El tecnológico no tiene configurado el campo "id" en params.',
-        ];
-        continue;
-      }
-
-      $response = self::getDispositivosStatusTecnologico($tecnologicoId, 1);
+      $tecnologicoId = $proyecto['id'];
+      $response = self::consultarDispositivos($proyecto, 1);
       if (isset($response['errorMessage'])) {
         $errores[] = [
           'institucionNombre' => $proyecto['nombre'] ?? 'N/D',
@@ -471,7 +465,8 @@ class Util {
     $asistencia = self::findBySchema($asistencias, $schema);
     $justificacion = self::findBySchema($justificaciones, $schema);
 
-    $personalActivo = (int)$db->createCommand("SELECT COUNT(*) FROM {$schema}.personal WHERE status = :status")
+    $tablaPersonal = $db->quoteTableName($schema . '.personal');
+    $personalActivo = (int)$db->createCommand("SELECT COUNT(*) FROM {$tablaPersonal} WHERE status = :status")
       ->bindValues([
         ':status' => 1,
       ])
@@ -524,71 +519,38 @@ class Util {
       return ['errorMessage' => 'Fecha no válida. El formato debe ser YYYY-MM-DD.'];
     }
     try {
-      $db = Yii::$app->db; // O Yii::$app->otraDb si es una conexión externa
-
-      // 1. Definir variables y configurar la sesión
-      $db->createCommand("SET @fecha_recuperacion = '{$fecha}';")->execute();
-      $db->createCommand("SET SESSION group_concat_max_len = 1000000;")->execute();
-
+      $db = Yii::$app->db;
       $proyectos = self::getProyectos();
-
-      // 2. Construir el SQL dinámico en la variable @sql_completo
-      $sqlConstruccion = "
-      SELECT GROUP_CONCAT(
-          CONCAT('SELECT
-              ''', 
-              CASE schema_name  
-      ";
+      $schemas = (new \yii\db\Query())
+        ->select('schema_name')
+        ->from('information_schema.schemata')
+        ->where(['schema_name' => array_column($proyectos, 'schema')])
+        ->column($db);
+      $resultados = [];
 
       foreach ($proyectos as $proyecto) {
-        $sqlConstruccion .= "WHEN '{$proyecto['schema']}' THEN '{$proyecto['nombre']}'";
+        if (!in_array($proyecto['schema'], $schemas, true)) {
+          continue;
+        }
+        $tabla = $db->quoteTableName($proyecto['schema'] . '.bitacora_procesamiento');
+        $sql = "
+          SELECT :nombre AS Institucion, :schema AS BD, bp.fecha AS Fecha,
+                 COUNT(bp.id) AS Cantidad_Personal,
+                 SUM(CASE WHEN bp.todos_registros_asistencia_obtenidos = 0 THEN 1 ELSE 0 END)
+                   AS Cantidad_Personal_Recuperacion_Incompleta
+          FROM {$tabla} AS bp
+          WHERE bp.fecha = :fecha AND bp.status = 1
+          GROUP BY bp.fecha";
+        $resultado = $db->createCommand($sql, [
+          ':nombre' => $proyecto['nombre'],
+          ':schema' => $proyecto['schema'],
+          ':fecha' => $fecha,
+        ])->queryOne();
+        if ($resultado !== false) {
+          $resultados[] = $resultado;
+        }
       }
 
-      $sqlConstruccion .= "
-                ELSE schema_name 
-              END, 
-              ''' AS Institucion,
-              ''', schema_name, ''' AS BD,
-              bp.fecha AS Fecha,
-              COUNT(bp.id) AS Cantidad_Personal,
-              COALESCE(b3.incompletos, 0) AS Cantidad_Personal_Recuperacion_Incompleta
-          FROM ', schema_name, '.bitacora_procesamiento AS bp
-          LEFT JOIN (
-              SELECT fecha, COUNT(*) AS incompletos
-              FROM ', schema_name, '.bitacora_procesamiento
-              WHERE todos_registros_asistencia_obtenidos = 0 
-                AND status = 1 
-                AND fecha = ''', @fecha_recuperacion, '''
-              GROUP BY fecha
-          ) AS b3 ON b3.fecha = bp.fecha
-          WHERE bp.fecha = ''', @fecha_recuperacion, ''' AND bp.status = 1
-          GROUP BY bp.fecha')
-          SEPARATOR ' UNION ALL '
-      ) INTO @sql_completo
-      FROM information_schema.schemata
-      WHERE schema_name IN (
-      ";
-
-      $temp = [];
-      foreach ($proyectos as $proyecto) {
-        $temp[]= "'{$proyecto['schema']}'";
-      }
-      $sqlConstruccion .= implode(', ', $temp);
-
-      $sqlConstruccion .= ");";
-
-      $db->createCommand($sqlConstruccion)->execute();
-
-      // 3. Preparar, ejecutar y recuperar los resultados del UNION ALL
-      $db->createCommand("PREPARE stmt FROM @sql_completo;")->execute();
-
-      // Aquí es donde realmente obtenemos el array de datos final
-      $resultados = $db->createCommand("EXECUTE stmt;")->queryAll();
-
-      // Limpieza
-      $db->createCommand("DEALLOCATE PREPARE stmt;")->execute();
-
-      // devolver un array con el resultado
       return $resultados;
     } catch (\Exception $ex) {
       return ['errorMessage' => $ex->getMessage()];
@@ -619,6 +581,7 @@ class Util {
       $db = Yii::$app->db;
       $resultados = [];
       foreach (self::getProyectos() as $proyecto) {
+        $schemaSql = $db->quoteTableName($proyecto['schema']);
         $resultado = [
           'institucionNombre' => $proyecto['nombre'],
           'baseDatosNombre' => $proyecto['schema'],
@@ -635,7 +598,7 @@ class Util {
           'numeroErrores' => 0,
           'encontrado' => false,
         ];
-        $data = $db->createCommand("SELECT {$select} FROM {$proyecto['schema']}.procesos_background WHERE tipo_proceso = :tipo_proceso AND DATE(inicio_ejecucion) = :fecha LIMIT 1")
+        $data = $db->createCommand("SELECT {$select} FROM {$schemaSql}.procesos_background WHERE tipo_proceso = :tipo_proceso AND DATE(inicio_ejecucion) = :fecha LIMIT 1")
           ->bindValues([
             ':tipo_proceso' => 1,
             ':fecha' => $fecha,
@@ -643,7 +606,7 @@ class Util {
           ->queryOne();
         if (!$data) {
           // intentar buscar el último registro de recuperación antes de la fecha dada
-          $data = $db->createCommand("SELECT {$select} FROM {$proyecto['schema']}.procesos_background WHERE tipo_proceso = :tipo_proceso AND DATE(inicio_ejecucion) < :fecha ORDER BY fecha_inicio_a_procesar DESC LIMIT 1")
+          $data = $db->createCommand("SELECT {$select} FROM {$schemaSql}.procesos_background WHERE tipo_proceso = :tipo_proceso AND DATE(inicio_ejecucion) < :fecha ORDER BY fecha_inicio_a_procesar DESC LIMIT 1")
             ->bindValues([
               ':tipo_proceso' => 1,
               ':fecha' => $fecha,
@@ -715,9 +678,10 @@ class Util {
       $db = Yii::$app->db;
       $resultados = [];
       foreach (self::getProyectos() as $proyecto) {
+        $schemaSql = $db->quoteTableName($proyecto['schema']);
         $ultimaFecha = $fecha;
         $esDeHoy = true;
-        $asistenciasTotales = $totalAsistenciasHoy = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.asistencias WHERE fecha = :fecha AND status = :status")
+        $asistenciasTotales = $totalAsistenciasHoy = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.asistencias WHERE fecha = :fecha AND status = :status")
           ->bindValues([
             ':fecha' => $fecha,
             ':status' => 1,
@@ -725,32 +689,32 @@ class Util {
           ->queryScalar();
         if ($totalAsistenciasHoy <= 0) {
           $esDeHoy = false;
-          $ultimaFecha = $db->createCommand("SELECT fecha FROM {$proyecto['schema']}.asistencias WHERE fecha < :fecha AND status = :status ORDER BY fecha DESC LIMIT 1")
+          $ultimaFecha = $db->createCommand("SELECT fecha FROM {$schemaSql}.asistencias WHERE fecha < :fecha AND status = :status ORDER BY fecha DESC LIMIT 1")
             ->bindValues([
               ':fecha' => $fecha,
               ':status' => 1,
             ])
             ->queryScalar();
-          $asistenciasTotales = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.asistencias WHERE fecha = :fecha AND status = :status")
+          $asistenciasTotales = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.asistencias WHERE fecha = :fecha AND status = :status")
             ->bindValues([
               ':fecha' => $ultimaFecha,
               ':status' => 1,
             ])
             ->queryScalar();
         }
-        $personalTotal = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.personal WHERE status = :status")
+        $personalTotal = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.personal WHERE status = :status")
           ->bindValues([
             ':status' => 1,
           ])
           ->queryScalar();
-        $asistenciasEnProceso = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.asistencias WHERE fecha = :fecha AND status = :status AND status_proceso = :statusProceso")
+        $asistenciasEnProceso = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.asistencias WHERE fecha = :fecha AND status = :status AND status_proceso = :statusProceso")
           ->bindValues([
             ':fecha' => $ultimaFecha,
             ':status' => 1,
             ':statusProceso' => 1,
           ])
           ->queryScalar();
-        $asistenciasCompletadas = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.asistencias WHERE fecha = :fecha AND status = :status AND status_proceso = :statusCompletado")
+        $asistenciasCompletadas = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.asistencias WHERE fecha = :fecha AND status = :status AND status_proceso = :statusCompletado")
           ->bindValues([
             ':fecha' => $ultimaFecha,
             ':status' => 1,
@@ -774,8 +738,8 @@ class Util {
         ];
 
         $ultimadaChecadaQuery = "
-        SELECT {$select} FROM {$proyecto['schema']}.asistencias AS a 
-        LEFT JOIN {$proyecto['schema']}.personal AS p ON a.personal_id = p.id 
+        SELECT {$select} FROM {$schemaSql}.asistencias AS a
+        LEFT JOIN {$schemaSql}.personal AS p ON a.personal_id = p.id
         WHERE a.fecha § :fecha AND a.status = :status AND (a.status_proceso = :statusProceso OR a.status_proceso = :statusCompletado)
         ORDER BY
             CASE WHEN a.status_proceso = 1 THEN a.hora_inicio_registrada END DESC,
@@ -836,9 +800,10 @@ class Util {
       $db = Yii::$app->db;
       $resultados = [];
       foreach (self::getProyectos() as $proyecto) {
+        $schemaSql = $db->quoteTableName($proyecto['schema']);
         $ultimaFecha = $fecha;
         $esDeHoy = true;
-        $justificacionesTotales = $totalJustificacionesHoy = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.justificaciones WHERE fecha_creacion = :fecha_creacion AND status = :status")
+        $justificacionesTotales = $totalJustificacionesHoy = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.justificaciones WHERE fecha_creacion = :fecha_creacion AND status = :status")
           ->bindValues([
             ':fecha_creacion' => $fecha,
             ':status' => 1,
@@ -846,32 +811,32 @@ class Util {
           ->queryScalar();
         if ($totalJustificacionesHoy <= 0) {
           $esDeHoy = false;
-          $ultimaFecha = $db->createCommand("SELECT fecha_creacion FROM {$proyecto['schema']}.justificaciones WHERE fecha_creacion < :fecha_creacion AND status = :status ORDER BY id DESC LIMIT 1")
+          $ultimaFecha = $db->createCommand("SELECT fecha_creacion FROM {$schemaSql}.justificaciones WHERE fecha_creacion < :fecha_creacion AND status = :status ORDER BY id DESC LIMIT 1")
             ->bindValues([
               ':fecha_creacion' => $fecha,
               ':status' => 1,
             ])
             ->queryScalar();
-          $justificacionesTotales = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.justificaciones WHERE fecha_creacion = :fecha_creacion AND status = :status")
+          $justificacionesTotales = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.justificaciones WHERE fecha_creacion = :fecha_creacion AND status = :status")
             ->bindValues([
               ':fecha_creacion' => $ultimaFecha,
               ':status' => 1,
             ])
             ->queryScalar();
         }
-        $personalTotal = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.personal WHERE status = :status")
+        $personalTotal = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.personal WHERE status = :status")
           ->bindValues([
             ':status' => 1,
           ])
           ->queryScalar();
-        $totalJustificaciones = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.justificaciones WHERE fecha_creacion = :fechaCreacion AND status = :status AND justifica != :justifica")
+        $totalJustificaciones = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.justificaciones WHERE fecha_creacion = :fechaCreacion AND status = :status AND justifica != :justifica")
           ->bindValues([
             ':fechaCreacion' => $ultimaFecha,
             ':status' => 1,
             ':justifica' => JustificacionCard::JUSTIFICA_PERMISO_POR_HORAS,
           ])
           ->queryScalar();
-        $totalPermisos = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.justificaciones WHERE fecha_creacion = :fechaCreacion AND status = :status AND justifica = :justifica")
+        $totalPermisos = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.justificaciones WHERE fecha_creacion = :fechaCreacion AND status = :status AND justifica = :justifica")
           ->bindValues([
             ':fechaCreacion' => $ultimaFecha,
             ':status' => 1,
@@ -893,8 +858,8 @@ class Util {
           'sinJustificaciones' => $sinJustificaciones,
         ];
         $ultimadaJustificacionQuery = "
-        SELECT {$select} FROM {$proyecto['schema']}.justificaciones as j
-        LEFT JOIN {$proyecto['schema']}.motivos AS m ON j.motivo_id = m.id
+        SELECT {$select} FROM {$schemaSql}.justificaciones as j
+        LEFT JOIN {$schemaSql}.motivos AS m ON j.motivo_id = m.id
         WHERE j.fecha_creacion § :fechaCreacion AND j.status = :status
         ORDER BY j.id DESC
         LIMIT 1
@@ -1090,6 +1055,7 @@ class Util {
       $db = Yii::$app->db;
       $resultados = [];
       foreach (self::getProyectos() as $proyecto) {
+        $schemaSql = $db->quoteTableName($proyecto['schema']);
         $contadores = $db->createCommand("
           SELECT
             COUNT(a.id) AS total,
@@ -1097,7 +1063,7 @@ class Util {
             SUM(CASE WHEN a.revision_incidencia = :no AND a.status_proceso NOT IN (:pendiente, :completado) THEN 1 ELSE 0 END) AS iniciadas,
             SUM(CASE WHEN a.incidencia = :ninguna AND a.status_proceso = :completado THEN 1 ELSE 0 END) AS correctas,
             SUM(CASE WHEN a.incidencia != :ninguna AND a.status_proceso = :completado THEN 1 ELSE 0 END) AS con_incidencia
-          FROM {$proyecto['schema']}.asistencias AS a
+          FROM {$schemaSql}.asistencias AS a
           WHERE a.fecha = :fecha AND a.status = :status AND a.fecha_eliminacion IS NULL
         ")
           ->bindValues([
@@ -1111,14 +1077,14 @@ class Util {
           ])
           ->queryOne();
 
-        $cantidadRegistrosBiometricosDia = $db->createCommand("SELECT COUNT(*) FROM {$proyecto['schema']}.checador_log WHERE fecha_checador = :fecha AND status = :status")
+        $cantidadRegistrosBiometricosDia = $db->createCommand("SELECT COUNT(*) FROM {$schemaSql}.checador_log WHERE fecha_checador = :fecha AND status = :status")
           ->bindValues([
             ':fecha' => $fecha,
             ':status' => 1,
           ])
           ->queryScalar();
 
-        $cantidadPersonalDia = $db->createCommand("SELECT COUNT(DISTINCT a.personal_id) FROM {$proyecto['schema']}.asistencias AS a WHERE a.fecha = :fecha AND a.status = :status AND a.fecha_eliminacion IS NULL")
+        $cantidadPersonalDia = $db->createCommand("SELECT COUNT(DISTINCT a.personal_id) FROM {$schemaSql}.asistencias AS a WHERE a.fecha = :fecha AND a.status = :status AND a.fecha_eliminacion IS NULL")
           ->bindValues([
             ':fecha' => $fecha,
             ':status' => 1,
@@ -1131,8 +1097,8 @@ class Util {
           $filtroFaltaNoJustificada = "
                   AND NOT EXISTS (
                     SELECT 1
-                    FROM {$proyecto['schema']}.{$tablaAsistenciaJustificacion} AS aj
-                    INNER JOIN {$proyecto['schema']}.justificaciones AS j ON j.id = aj.justificacion_id
+                    FROM {$schemaSql}.{$tablaAsistenciaJustificacion} AS aj
+                    INNER JOIN {$schemaSql}.justificaciones AS j ON j.id = aj.justificacion_id
                     WHERE aj.asistencia_id = a.id
                       AND j.status = :statusJustificacion
                       AND j.justifica = :justificaFalta
@@ -1140,8 +1106,8 @@ class Util {
           $filtroRetardoNoJustificado = "
                   AND NOT EXISTS (
                     SELECT 1
-                    FROM {$proyecto['schema']}.{$tablaAsistenciaJustificacion} AS aj
-                    INNER JOIN {$proyecto['schema']}.justificaciones AS j ON j.id = aj.justificacion_id
+                    FROM {$schemaSql}.{$tablaAsistenciaJustificacion} AS aj
+                    INNER JOIN {$schemaSql}.justificaciones AS j ON j.id = aj.justificacion_id
                     WHERE aj.asistencia_id = a.id
                       AND j.status = :statusJustificacion
                       AND j.justifica = :justificaRetardo
@@ -1178,7 +1144,7 @@ class Util {
                   {$filtroRetardoNoJustificado}
                 THEN 1 ELSE 0
               END) AS tiene_retardo_menor
-            FROM {$proyecto['schema']}.asistencias AS a
+            FROM {$schemaSql}.asistencias AS a
             WHERE a.fecha = :fecha AND a.status = :status AND a.fecha_eliminacion IS NULL
             GROUP BY a.personal_id
           ) AS px

@@ -4,6 +4,7 @@ namespace app\controllers;
 use app\components\AppException;
 use app\components\filters\AuthFilter;
 use app\components\Util;
+use app\models\Proyecto;
 use Firebase\JWT\JWT;
 use Yii;
 use yii\base\DynamicModel;
@@ -22,6 +23,7 @@ class DataController extends ActiveController {
         'actions' => [
           'generar-token' => ['post'],
           'get-info' => ['get'],
+          'get-proyecto' => ['get'],
           'get-incidencias' => ['get'],
           'get-resumen-incidencias' => ['get'],
           'get-dispositivos-status' => ['get'],
@@ -31,12 +33,35 @@ class DataController extends ActiveController {
         'class' => AuthFilter::class,
         'only' => [
           'get-info',
+          'get-proyecto',
           'get-incidencias',
           'get-resumen-incidencias',
           'get-dispositivos-status',
         ]
       ]
     ]);
+  }
+
+  public function actionGetProyecto(): array {
+    Yii::$app->response->format = Response::FORMAT_JSON;
+    $id = Yii::$app->request->get('id');
+    if (!is_string($id) || strlen($id) > 64 || !preg_match('/\A[a-z0-9][a-z0-9_-]*\z/', $id)) {
+      $error = new AppException('Envía un ID de proyecto válido.', 400);
+      Yii::$app->response->statusCode = $error->httpCode;
+      return $error->toArray();
+    }
+
+    $proyecto = Proyecto::buscarActivo($id);
+    if ($proyecto === null) {
+      $error = new AppException('Proyecto no encontrado.', 404);
+      Yii::$app->response->statusCode = $error->httpCode;
+      return $error->toArray();
+    }
+
+    return [
+      'nombre' => $proyecto->nombre,
+      'url' => $proyecto->url,
+    ];
   }
 
   public function actionGetDispositivosStatus() {

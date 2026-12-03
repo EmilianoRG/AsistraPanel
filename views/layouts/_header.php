@@ -14,6 +14,11 @@ $items = [
     'url' => ['/site/index'],
   ],
   [
+    'label' => 'Proyectos',
+    'url' => ['/proyecto/index'],
+    'visible' => !Yii::$app->user->isGuest,
+  ],
+  [
     'label' => 'Login',
     'url' => ['/site/login'],
     'visible' => Yii::$app->user->isGuest,

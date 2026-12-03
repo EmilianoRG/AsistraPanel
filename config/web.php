@@ -73,6 +73,7 @@ $config = [
         '<controller:\\w+>/<action:\\w+>' => '<controller>/<action>',
         'POST api/generate-token' => 'data/generar-token',
         'api/get-info' => 'data/get-info',
+        'api/get-proyecto' => 'data/get-proyecto',
         'api/get-incidencias' => 'data/get-incidencias',
         'api/get-resumen-incidencias' => 'data/get-resumen-incidencias',
         'api/get-dispositivos-status' => 'data/get-dispositivos-status',
